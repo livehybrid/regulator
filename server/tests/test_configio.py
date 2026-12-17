@@ -535,3 +535,70 @@ def test_load_from_env_never_raises_on_a_bad_source(monkeypatch):
 def test_load_from_env_does_nothing_when_unset(monkeypatch):
     monkeypatch.delenv(scenariosource.SOURCE_ENV, raising=False)
     assert scenariosource.load_from_env() is None
+
+
+# --------------------------------------------------------------------------- #
+# Server-side encryption headers on upload.
+#
+# The bucket these run against in the SOK estate has a policy that DENIES
+# PutObject with StringNotEquals on the SSE request headers, which matches when
+# the header is ABSENT. S3 does not populate those condition keys from the
+# bucket's default encryption, so a header-less PUT is denied outright by a
+# resource policy no IAM grant can override. These hold that shut.
+#
+# The assertions read the recorded call through the test's OWN reference to the
+# recorder, never through S3Store.client, so breaking _sse_args cannot move the
+# write and the read together.
+# --------------------------------------------------------------------------- #
+
+class _RecordingClient:
+    """Captures put_object kwargs. Not reachable from the code under test."""
+
+    def __init__(self):
+        self.calls = []
+
+    def put_object(self, **kwargs):
+        self.calls.append(kwargs)
+        return {}
+
+
+def test_put_sends_no_sse_headers_by_default(monkeypatch):
+    monkeypatch.delenv(scenariosource.SSE_ENV, raising=False)
+    monkeypatch.delenv(scenariosource.SSE_KEY_ENV, raising=False)
+    recorder = _RecordingClient()
+
+    scenariosource.S3Store("b", "scenarios", client=recorder).put("x.tar.gz", b"body")
+
+    assert len(recorder.calls) == 1
+    sent = recorder.calls[0]
+    assert "ServerSideEncryption" not in sent
+    assert "SSEKMSKeyId" not in sent
+    # Positive control: the spy does fire, so a missing header above is the
+    # code's choice and not a put_object that never happened.
+    assert sent["Bucket"] == "b" and sent["Key"] == "scenarios/x.tar.gz"
+
+
+def test_put_sends_sse_headers_when_the_environment_asks(monkeypatch):
+    monkeypatch.setenv(scenariosource.SSE_ENV, "aws:kms")
+    monkeypatch.setenv(scenariosource.SSE_KEY_ENV, "arn:aws:kms:eu-west-2:1:key/abc")
+    recorder = _RecordingClient()
+
+    scenariosource.S3Store("b", "scenarios", client=recorder).put("x.tar.gz", b"body")
+
+    sent = recorder.calls[0]
+    assert sent["ServerSideEncryption"] == "aws:kms"
+    assert sent["SSEKMSKeyId"] == "arn:aws:kms:eu-west-2:1:key/abc"
+
+
+def test_put_sends_the_algorithm_without_a_key_id(monkeypatch):
+    # AES256 takes no key and rejects an empty one, so an unset key id must be
+    # omitted rather than sent as "".
+    monkeypatch.setenv(scenariosource.SSE_ENV, "AES256")
+    monkeypatch.delenv(scenariosource.SSE_KEY_ENV, raising=False)
+    recorder = _RecordingClient()
+
+    scenariosource.S3Store("b", "scenarios", client=recorder).put("x.tar.gz", b"body")
+
+    sent = recorder.calls[0]
+    assert sent["ServerSideEncryption"] == "AES256"
+    assert "SSEKMSKeyId" not in sent

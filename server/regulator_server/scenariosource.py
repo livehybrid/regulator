@@ -21,6 +21,16 @@ other way. One unreadable object is reported against its own archive rather
 than aborting the whole sync, because a single bad file in a bucket must not
 stop an instance starting.
 
+``REG_SCENARIO_SOURCE_SSE`` and ``REG_SCENARIO_SOURCE_SSE_KMS_KEY_ID`` send
+server-side encryption headers on upload. They are needed when the bucket policy
+DENIES PutObject unless the request carries them: a ``StringNotEquals`` condition
+on ``s3:x-amz-server-side-encryption`` fires when the header is absent, and S3
+does not fill that condition key in from the bucket's default encryption, so a
+header-less PUT is denied even though the object would have been encrypted
+anyway. Set the algorithm (``aws:kms`` or ``AES256``) and, when the policy pins a
+key, the key ARN too, because the algorithm alone leaves a key-id condition still
+firing. Unset, the request is unchanged.
+
 S3 credentials come from the usual boto3 chain (instance role, environment,
 profile), so nothing about them belongs in Regulator's own configuration.
 boto3 is imported lazily: an image that never points at S3 never loads it.
@@ -52,6 +62,8 @@ log = logging.getLogger("regulator.server.scenariosource")
 
 SOURCE_ENV = "REG_SCENARIO_SOURCE"
 WRITE_ENV = "REG_SCENARIO_SOURCE_WRITE"
+SSE_ENV = "REG_SCENARIO_SOURCE_SSE"
+SSE_KEY_ENV = "REG_SCENARIO_SOURCE_SSE_KMS_KEY_ID"
 
 
 class ScenarioSourceError(Exception):
@@ -155,8 +167,44 @@ class S3Store(Store):
 
     def put(self, key: str, data: bytes) -> None:
         self.client.put_object(
-            Bucket=self.bucket, Key=self._key(key), Body=data, ContentType="application/gzip"
+            Bucket=self.bucket,
+            Key=self._key(key),
+            Body=data,
+            ContentType="application/gzip",
+            **_sse_args(),
         )
+
+
+def _sse_args(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Server-side encryption headers for PutObject, from the environment.
+
+    A bucket policy may DENY PutObject unless the request CARRIES the headers,
+    using a condition like::
+
+        StringNotEquals s3:x-amz-server-side-encryption                 aws:kms
+        StringNotEquals s3:x-amz-server-side-encryption-aws-kms-key-id  <arn>
+
+    ``StringNotEquals`` matches when the key is ABSENT, and S3 does NOT populate
+    those condition keys from the bucket's default encryption configuration, so a
+    request without the headers is denied even though the object would have been
+    encrypted anyway. The only thing that satisfies such a policy is sending them.
+
+    Both matter when the policy pins a key: ``ServerSideEncryption`` on its own
+    satisfies the algorithm condition and leaves the key-id one still firing.
+
+    Unset, this returns nothing and the request is byte-for-byte what it always
+    was, so a bucket with no such policy is unaffected.
+    """
+    env = env if env is not None else dict(os.environ)
+    algorithm = (env.get(SSE_ENV) or "").strip()
+    if not algorithm:
+        return {}
+    args = {"ServerSideEncryption": algorithm}
+    key_id = (env.get(SSE_KEY_ENV) or "").strip()
+    if key_id:
+        # Omitted for AES256, which takes no key and rejects an empty one.
+        args["SSEKMSKeyId"] = key_id
+    return args
 
 
 def open_store(source: str) -> Store:
