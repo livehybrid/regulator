@@ -1,0 +1,12 @@
+# Reviewed exceptions to the image scan in .github/workflows/ci.yml.
+#
+# The gate fails on any CRITICAL or HIGH finding that has a fix available. An
+# entry here lets one through, and only if it says why and until when. Every
+# entry needs:
+#   id:          the CVE or GHSA
+#   paths:       or purls: narrow it to the package it was reviewed for
+#   statement:   why it does not apply, or why it cannot be fixed yet
+#   expired_at:  a date at most 90 days out; Trivy enforces it again after that
+#
+# An empty list is the goal. Keep it short and look at it whenever it changes.
+vulnerabilities: []

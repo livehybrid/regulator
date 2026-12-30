@@ -2,25 +2,75 @@
 # The browser-engine worker. Build from the repo root:
 #   docker buildx build -f worker/Dockerfile.browser -t regulator-worker:browser .
 #
-# Separate from worker/Dockerfile because Playwright's Chromium is a few hundred
-# megabytes. Most runs are API-only, and making every node pull that to run a
-# search would be a poor trade: a node still fetching an image is a node not
-# generating load.
+# Separate from worker/Dockerfile because a browser is a few hundred megabytes.
+# Most runs are API-only, and making every node pull that to run a search would
+# be a poor trade: a node still fetching an image is a node not generating load.
 #
-# Based on Playwright's own image, which carries the exact browser build the
-# Python package expects along with the system libraries Chromium needs. Pinning
-# our own base and installing those by hand is a well-known way to spend an
-# afternoon on missing shared objects.
-FROM mcr.microsoft.com/playwright/python:v1.55.0-noble
+# Built on plain Ubuntu 24.04 with only what the engine uses: Python 3.12 from
+# the distribution, Playwright, and Chromium's headless shell with the system
+# libraries it needs. Playwright's own image also carries Firefox, WebKit, full
+# Chromium, ffmpeg, GStreamer, Node and pip, none of which this engine runs and
+# each of which a vulnerability scanner counts. Ubuntu rather than Debian slim
+# because Ubuntu ships fixes for far more of its high-severity CVEs: the slim
+# Debian base alone scans with dozens of unfixable highs.
+#
+# The browser is downloaded by the Playwright package installed here, so the
+# two can never disagree about the browser revision: bumping playwright in
+# requirements-browser.txt is the whole upgrade.
+ARG BASE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+
+# ------------------------------------------------------------- python deps
+FROM ${BASE} AS deps
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY worker/requirements.txt worker/requirements-browser.txt /tmp/req/
+# pip is only needed to build the venv. Left in, it is an installer in a
+# runtime image and one more package for a scanner to flag.
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir -r /tmp/req/requirements.txt -r /tmp/req/requirements-browser.txt \
+ && /opt/venv/bin/pip uninstall -y pip
+
+# ------------------------------------------------------------------ runtime
+FROM ${BASE}
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH=/opt/venv/bin:$PATH \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+COPY --from=deps /opt/venv /opt/venv
+
+# Every OS package to its current fix, then Python and the headless shell's own
+# libraries and fonts (install --with-deps runs apt for exactly those). Nothing
+# else: no compilers, no full Chromium, no other browsers.
+# REFRESH is set by CI to the ISO week, so this layer is rebuilt at least weekly
+# even when the build cache would otherwise serve last month's upgrade.
+ARG REFRESH=local
+RUN echo "package refresh: ${REFRESH}" \
+ && apt-get update \
+ && apt-get -y upgrade \
+ && apt-get install -y --no-install-recommends python3 ca-certificates \
+ && playwright install --with-deps --only-shell chromium \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache
+
+# Ubuntu's image ships a user called ubuntu on uid 1000. The previous image ran
+# as pwuser on uid 1000, and volumes and security contexts written for it keep
+# working only if that stays true.
+RUN (userdel -r ubuntu 2>/dev/null || true) \
+ && useradd --create-home --uid 1000 --user-group --shell /usr/sbin/nologin pwuser
+
+# The browser revision, for the record. Scanners do not recognise Playwright's
+# browser builds, so this file (and the image label CI sets from it) is how
+# anyone can tell which Chromium is inside.
+COPY tools/browser_versions.py /usr/local/bin/browser_versions.py
+RUN python3 /usr/local/bin/browser_versions.py > /ms-playwright/BROWSERS.txt \
+ && cat /ms-playwright/BROWSERS.txt
 
 WORKDIR /app
-
-COPY worker/requirements.txt /app/requirements.txt
-COPY worker/requirements-browser.txt /app/requirements-browser.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt -r /app/requirements-browser.txt
 
 COPY worker/regulator_agent /app/regulator_agent
 COPY scenarios /app/scenarios
@@ -28,9 +78,9 @@ COPY scenarios /app/scenarios
 ENV PYTHONPATH=/app \
     REG_BUILTIN_SCENARIOS_DIR=/app/scenarios
 
-# The base image ships a pwuser. Chromium refuses to run as root without
-# --no-sandbox, and running a browser that renders untrusted markup as root is
-# a bad habit even when the markup is your own dashboard.
-USER pwuser
+# Chromium refuses to run as root without --no-sandbox, and running a browser
+# that renders untrusted markup as root is a bad habit even when the markup is
+# your own dashboard. Numeric, so Kubernetes' runAsNonRoot can verify it.
+USER 1000:1000
 
 ENTRYPOINT ["python", "-m", "regulator_agent"]

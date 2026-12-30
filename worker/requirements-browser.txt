@@ -10,9 +10,8 @@
 #   pip install -r worker/requirements.txt -r worker/requirements-browser.txt
 #   playwright install chromium
 
-# Pinned to the exact version of the base image in worker/Dockerfile.browser
-# (mcr.microsoft.com/playwright/python:v1.55.0-noble). The browsers are baked
-# into that image at one revision, and a newer pip package expects a newer
-# revision: the image then builds green and every container dies at launch
-# with "Executable doesn't exist". Bump both together, never one.
-playwright==1.55.0
+# Pinned exactly so a build is reproducible. The image downloads its browser
+# with this same package (worker/Dockerfile.browser), so the browser revision
+# always matches it: bumping this line is the whole upgrade, and Dependabot
+# proposes it. CI's browser-test job installs the browser the same way.
+playwright==1.66.1
