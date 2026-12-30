@@ -4,25 +4,25 @@
 # out to it, so worker/requirements.txt is installed alongside this file. That
 # is what keeps the web UI and the command line running identical code.
 
-fastapi>=0.115,<1
-uvicorn[standard]>=0.30,<1
-SQLAlchemy>=2.0,<3
-pydantic>=2.7,<3
+fastapi>=0.169.0,<1
+uvicorn[standard]>=0.58.0,<1
+SQLAlchemy>=2.1.10,<3
+pydantic>=2.14.4,<3
 
 # Credentials at rest (Fernet) and the signed session cookie.
-cryptography>=50,<52
-itsdangerous>=2.1,<3
+cryptography>=51.0.1,<52
+itsdangerous>=2.2.0,<3
 
 # Multipart form parsing, for uploading a scenario archive through the console.
 # FastAPI needs it present to even declare the route, so it is a hard runtime
 # dependency rather than an optional one.
-python-multipart>=0.0.9,<1
+python-multipart>=0.0.37,<1
 
 # Reading and writing a shared scenario library in S3. Imported lazily, so an
 # instance that never points REG_SCENARIO_SOURCE at s3:// never loads it; in
 # the image so that pointing it there needs no rebuild.
-boto3>=1.34,<2
+boto3>=1.45.8,<2
 
 # The Kubernetes fleet driver. Imported lazily, so a control plane that never
 # launches a Kubernetes fleet never loads it; in the image so EKS works.
-kubernetes>=29,<32
+kubernetes>=37.0.3,<38
