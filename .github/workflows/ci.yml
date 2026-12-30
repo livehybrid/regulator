@@ -63,9 +63,9 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           # The dependency set is small but httpx[http2] drags in a compiled
@@ -92,9 +92,9 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-server
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -119,9 +119,9 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-ui
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -157,9 +157,9 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-browser
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -195,11 +195,11 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # One python only. The smoke exercises the end-to-end path, not the
       # version matrix, and 3.12 is what the worker image ships.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -231,12 +231,12 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-image
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       - name: Refresh key
         id: refresh
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: worker/Dockerfile
@@ -245,7 +245,7 @@ jobs:
           build-args: REFRESH=${{ steps.refresh.outputs.week }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: server/Dockerfile
@@ -262,7 +262,7 @@ jobs:
             docker run --rm --entrypoint python "$img" -c "import shutil; bad=[t for t in ('pip','pip3','npm','node','gcc') if shutil.which(t)]; assert not bad, bad; import sys; print(sys.version)"
           done
           docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep ':ci'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Smoke the worker image
@@ -331,9 +331,9 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-arm64
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: worker/Dockerfile
@@ -341,7 +341,7 @@ jobs:
           tags: regulator-worker:arm64
           cache-from: type=gha,scope=arm64
           cache-to: type=gha,mode=max,scope=arm64
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: server/Dockerfile
@@ -366,14 +366,14 @@ jobs:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-browser-image
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       # Changes weekly, so the apt upgrade layer cannot be served from a cache
       # older than a week.
       - name: Refresh key
         id: refresh
         run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: worker/Dockerfile.browser
@@ -382,7 +382,7 @@ jobs:
           build-args: REFRESH=${{ steps.refresh.outputs.week }}
           cache-from: type=gha,scope=browser
           cache-to: type=gha,mode=max,scope=browser
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Smoke the browser image (API path)
@@ -424,7 +424,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Pinned Playwright against the newest release
         run: |
           pinned="$(sed -n 's/^playwright==//p' worker/requirements-browser.txt)"
@@ -455,16 +455,16 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # arm64 is emulated here. Workers get scheduled onto whatever the cluster
       # has, and a Pi or a Graviton node with no image is a node that sits idle
       # while the rest of the run is already generating load.
-      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-qemu-action@v4
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -472,12 +472,12 @@ jobs:
 
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USER != ''
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v5
+      - uses: docker/metadata-action@v6
         id: meta
         with:
           images: |
@@ -488,7 +488,7 @@ jobs:
             type=ref,event=tag
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         id: push
         with:
           context: .
@@ -538,9 +538,9 @@ jobs:
     env:
       DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -548,11 +548,11 @@ jobs:
 
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USER != ''
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
+      - uses: docker/metadata-action@v6
         id: meta
         with:
           images: |
@@ -579,7 +579,7 @@ jobs:
       # Built once locally first, to read the Chromium build out of it for the
       # image label: no scanner recognises Playwright's browsers, so the label
       # and the SBOM annotation are where a security team finds the version.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           file: worker/Dockerfile.browser
@@ -599,7 +599,7 @@ jobs:
           echo "chromium=$(echo "$v" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chromium-headless-shell",""))')" >> "$GITHUB_OUTPUT"
           echo "playwright=$(echo "$v" | python3 -c 'import json,sys; print(json.load(sys.stdin)["playwright"])')" >> "$GITHUB_OUTPUT"
       # amd64 only, as before. Workers that need a browser run on x86 nodes.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         id: push
         with:
           context: .
@@ -656,10 +656,10 @@ jobs:
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -667,11 +667,11 @@ jobs:
 
       - name: Log in to Docker Hub
         if: env.DOCKERHUB_USER != ''
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/metadata-action@v5
+      - uses: docker/metadata-action@v6
         id: meta
         with:
           images: |
@@ -681,7 +681,7 @@ jobs:
             type=sha
             type=ref,event=tag
             type=raw,value=latest,enable={{is_default_branch}}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         id: push
         with:
           context: .
@@ -728,8 +728,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Package the Splunk apps
