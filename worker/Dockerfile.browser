@@ -21,6 +21,7 @@ ARG BASE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7
 
 # ------------------------------------------------------------- python deps
 FROM ${BASE} AS deps
+ARG DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv \
@@ -43,16 +44,18 @@ ENV PYTHONUNBUFFERED=1 \
 
 COPY --from=deps /opt/venv /opt/venv
 
-# Every OS package to its current fix, then Python and the headless shell's own
+# Every OS package to its current fix, then Python, libatomic1 (Playwright's
+# bundled Node driver links it) and the headless shell's own
 # libraries and fonts (install --with-deps runs apt for exactly those). Nothing
 # else: no compilers, no full Chromium, no other browsers.
 # REFRESH is set by CI to the ISO week, so this layer is rebuilt at least weekly
 # even when the build cache would otherwise serve last month's upgrade.
 ARG REFRESH=local
+ARG DEBIAN_FRONTEND=noninteractive
 RUN echo "package refresh: ${REFRESH}" \
  && apt-get update \
  && apt-get -y upgrade \
- && apt-get install -y --no-install-recommends python3 ca-certificates \
+ && apt-get install -y --no-install-recommends python3 ca-certificates libatomic1 \
  && playwright install --with-deps --only-shell chromium \
  && apt-get clean \
  && rm -rf /var/lib/apt/lists/* /tmp/* /root/.cache
