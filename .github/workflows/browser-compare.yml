@@ -94,15 +94,17 @@ jobs:
 
       - name: Splunk with the regulator_sut dashboards and a little data
         run: |
-          # Copied in before the first start rather than bind-mounted: the
-          # image's setup takes ownership of everything under etc/, and a
-          # read-only mount there stops Splunk coming up at all.
+          # Installed by the image's own setup from a package (SPLUNK_APPS_URL
+          # takes a local path). A read-only bind mount under etc/ stops Splunk
+          # coming up, and etc/ does not exist until the first start.
+          tar -C splunk-app -czf regulator_sut.tgz regulator_sut
           docker create --name splunk -p 8000:8000 -p 8089:8089 \
             -e SPLUNK_START_ARGS=--accept-license \
             -e SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com \
             -e SPLUNK_PASSWORD="$SPLUNK_PASSWORD" \
+            -e SPLUNK_APPS_URL=/tmp/regulator_sut.tgz \
             splunk/splunk:latest
-          docker cp splunk-app/regulator_sut splunk:/opt/splunk/etc/apps/regulator_sut
+          docker cp regulator_sut.tgz splunk:/tmp/regulator_sut.tgz
           docker start splunk
           up=""
           for i in $(seq 1 120); do
