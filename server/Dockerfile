@@ -11,6 +11,8 @@
 # the benefit is that the bundle can never be out of step with its sources,
 # which is the failure the old committed-HTML arrangement invited.
 
+ARG BASE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+
 # ----------------------------------------------------------------- ui build
 FROM node:20-slim AS ui
 
@@ -26,22 +28,49 @@ COPY web/ ./
 # it is where the control plane looks for the console.
 RUN mkdir -p /server/ui && npm run build
 
+# ------------------------------------------------------------- python deps
+# Ubuntu 24.04 rather than python:3.12-slim. The slim image is Debian, which
+# leaves dozens of its high-severity CVEs unfixed; Ubuntu's own Python 3.12 and
+# libraries scan with none outstanding. pip builds the venv here and does not
+# reach the runtime image.
+FROM ${BASE} AS deps
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/*
+
+# Both requirement sets: the control plane imports the worker package directly
+# rather than shelling out to it, which is what keeps the web UI and the
+# command line running identical code.
+COPY worker/requirements.txt /tmp/req/worker-requirements.txt
+COPY server/requirements.txt /tmp/req/server-requirements.txt
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir -r /tmp/req/worker-requirements.txt -r /tmp/req/server-requirements.txt \
+ && /opt/venv/bin/pip uninstall -y pip
+
 # ------------------------------------------------------------------ runtime
-FROM python:3.12-slim
+FROM ${BASE}
+ARG DEBIAN_FRONTEND=noninteractive
 
 ENV PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    PATH=/opt/venv/bin:$PATH
+
+# Every OS package to its current fix, and Python. REFRESH is set by CI to the
+# ISO week, so this layer is rebuilt at least weekly even from a warm cache.
+ARG REFRESH=local
+RUN echo "package refresh: ${REFRESH}" \
+ && apt-get update \
+ && apt-get -y upgrade \
+ && apt-get install -y --no-install-recommends python3 ca-certificates \
+ && apt-get clean \
+ && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --uid 10012 --shell /usr/sbin/nologin regulator
 
 WORKDIR /app
 
-# Both requirement sets: the control plane imports the worker package directly
-# rather than shelling out to it, which is what keeps the web UI and the
-# command line running identical code.
-COPY worker/requirements.txt /app/worker-requirements.txt
-COPY server/requirements.txt /app/server-requirements.txt
-RUN pip install --no-cache-dir -r /app/worker-requirements.txt -r /app/server-requirements.txt
+COPY --from=deps /opt/venv /opt/venv
 
 COPY worker/regulator_agent /app/regulator_agent
 COPY server/regulator_server /app/regulator_server
@@ -62,7 +91,8 @@ VOLUME ["/data"]
 
 EXPOSE 8080
 
-USER regulator
+# Numeric, so Kubernetes' runAsNonRoot can verify it. Same uid as before.
+USER 10012:10012
 
 # Exec form, no shell: a shell between PID 1 and uvicorn swallows SIGTERM, and
 # a control plane that is killed rather than asked to stop leaves runs marked
