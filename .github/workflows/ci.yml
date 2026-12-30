@@ -352,7 +352,9 @@ jobs:
       - name: Both start on arm64
         run: |
           docker run --rm --entrypoint python regulator-worker:arm64 -c "import platform, regulator_agent, httpx, yaml; print(platform.machine())"
-          docker run --rm --entrypoint python regulator:arm64 -c "import platform, regulator_server.app, cryptography, uvicorn; print(platform.machine())"
+          docker run --rm -e REG_ADMIN_PASSWORD=ci-password \
+            -e REG_MASTER_KEY="$(python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')" \
+            --entrypoint python regulator:arm64 -c "import platform, regulator_server.app, cryptography, uvicorn; print(platform.machine())"
 
   browser-image:
     # The browser image as shipped: built, smoked, the browser tests run inside
