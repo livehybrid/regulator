@@ -12,7 +12,7 @@
 # which is the failure the old committed-HTML arrangement invited.
 
 # ----------------------------------------------------------------- ui build
-FROM node:20-slim AS ui
+FROM node:26-slim AS ui
 
 WORKDIR /ui
 
@@ -27,7 +27,7 @@ COPY web/ ./
 RUN mkdir -p /server/ui && npm run build
 
 # ------------------------------------------------------------------ runtime
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
