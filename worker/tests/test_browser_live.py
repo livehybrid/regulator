@@ -12,6 +12,7 @@ them.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -49,6 +50,12 @@ def _chromium_available() -> bool:
     except Exception:  # noqa: BLE001
         return False
 
+
+# Where a browser is supposed to be present (CI, and the run inside the built
+# browser image) a missing one must fail, not skip: a suite that skips itself
+# green proves nothing about the image it was meant to test.
+if os.environ.get("REG_REQUIRE_CHROMIUM") == "1" and not _chromium_available():
+    raise RuntimeError("REG_REQUIRE_CHROMIUM=1 but Chromium cannot be launched here")
 
 pytestmark = pytest.mark.skipif(
     not _chromium_available(),

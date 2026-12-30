@@ -32,7 +32,7 @@ TOKEN_ENV = "REG_RUN_JWT"
 # not root -- "image has non-numeric user, cannot verify user is non-root".
 # Numbers, not names, are what make that check pass.
 DEFAULT_WORKER_UID = 10011        # worker/Dockerfile: useradd --uid 10011
-DEFAULT_BROWSER_WORKER_UID = 1000  # playwright base image's pwuser
+DEFAULT_BROWSER_WORKER_UID = 1000  # worker/Dockerfile.browser: pwuser, uid 1000
 TOKEN_KEY = "run-token"
 # The logs endpoint returns at most this much per group: a worker writes its
 # whole summary, histograms included, as one stdout line.

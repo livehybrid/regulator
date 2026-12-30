@@ -5,6 +5,12 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # Weekly: rebuild every published image from main without the layer cache, so
+  # OS and library fixes land even when nobody pushes, and rescan it. Same
+  # gates as a push: a rebuilt image that fails the scan is not signed.
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
 
 env:
   IMAGE_NAME: ghcr.io/livehybrid/regulator-worker
@@ -143,9 +149,9 @@ jobs:
         run: npm run smoke
 
   browser-test:
-    # Pinned, not ubuntu-latest: that moved to 26.04, where Playwright 1.55
-    # cannot install chromium. 24.04 (noble) is also what the browser image's
-    # base, mcr.microsoft.com/playwright/python:v1.55.0-noble, runs on.
+    # Pinned, not ubuntu-latest: 24.04 (noble) is what the browser image is
+    # built on (worker/Dockerfile.browser), so the libraries Chromium loads
+    # here are the ones it loads in the image.
     runs-on: ubuntu-24.04
     concurrency:
       group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-browser
@@ -168,15 +174,18 @@ jobs:
           pip install pytest pytest-timeout
 
       # The browser binaries are a few hundred megabytes, which is why they are
-      # not in the base image and why this is a separate job.
+      # not in the base image and why this is a separate job. Only the headless
+      # shell, which is what headless launches use and all the image carries.
       - name: Install Chromium
-        run: python -m playwright install --with-deps chromium
+        run: python -m playwright install --with-deps --only-shell chromium
 
       # Real Chromium against a real fake Splunk Web, whose dashboard runs real
       # searches through a raw proxy to the fake splunkd. Proves the engine
       # captures sids from the wire and joins them back to job statistics,
       # which no mock can establish.
       - name: Browser engine tests
+        env:
+          REG_REQUIRE_CHROMIUM: "1"
         run: python -m pytest worker/tests/test_browser_engine.py worker/tests/test_browser_live.py -q --timeout=300
 
   smoke:
@@ -273,11 +282,118 @@ jobs:
           docker logs cp | tail -20
           docker rm -f cp
 
+      # The gate: no CRITICAL or HIGH finding that has a fix available, unless
+      # .trivyignore.yaml lets it through with a reason and an expiry. Findings
+      # with no fix yet are reported, not gated: failing on them would block
+      # every build until the distribution ships a patch.
+      - name: Scan the worker image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: regulator-worker:ci
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+          format: table
+      - name: Scan the control-plane image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: regulator:ci
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+          format: table
+          skip-setup-trivy: true
+
+  browser-image:
+    # The browser image as shipped: built, smoked, the browser tests run inside
+    # it, and scanned. browser-test proves the engine on the runner; this proves
+    # the image, which is what a customer actually pulls.
+    needs: test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}-browser-image
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Changes weekly, so the apt upgrade layer cannot be served from a cache
+      # older than a week.
+      - name: Refresh key
+        id: refresh
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: worker/Dockerfile.browser
+          load: true
+          tags: regulator-worker:browser-ci
+          build-args: REFRESH=${{ steps.refresh.outputs.week }}
+          cache-from: type=gha,scope=browser
+          cache-to: type=gha,mode=max,scope=browser
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Smoke the browser image (API path)
+        run: tools/smoke.sh docker regulator-worker:browser-ci
+      - name: Browser tests inside the image
+        run: |
+          # pytest is not in the image and must not be. Install it beside the
+          # checkout and put both on the image's path for this run only.
+          python -m pip install --quiet --target /tmp/pt pytest pytest-timeout
+          docker run --rm --network host -e REG_REQUIRE_CHROMIUM=1 \
+            -v "$PWD:/src:ro" -v /tmp/pt:/pt:ro -w /src \
+            -e PYTHONPATH=/pt:/src/worker:/src --entrypoint python \
+            regulator-worker:browser-ci -m pytest -p no:cacheprovider -q -rs --timeout=300 \
+            worker/tests/test_browser_engine.py worker/tests/test_browser_live.py
+      - name: What is in it
+        run: |
+          docker run --rm --entrypoint id regulator-worker:browser-ci
+          docker run --rm --entrypoint python regulator-worker:browser-ci -c "import shutil,sys; [print(t, shutil.which(t)) for t in ('pip','pip3','npm','node','gcc','cc')]"
+          docker run --rm --entrypoint cat regulator-worker:browser-ci /ms-playwright/BROWSERS.txt
+          docker image ls regulator-worker:browser-ci --format '{{.Size}}'
+      - name: Scan the browser image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: regulator-worker:browser-ci
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+          format: table
+
+  browser-freshness:
+    # Trivy and Grype do not recognise Playwright's Chromium, so a clean scan
+    # says nothing about the browser. This is the check that does: on the
+    # weekly run it compares the pinned Playwright, and so the Chromium build
+    # it brings, with the newest release, and flags a gap. Dependabot opens
+    # the bump; this makes sure nobody mistakes a quiet scan for a current
+    # browser.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pinned Playwright against the newest release
+        run: |
+          pinned="$(sed -n 's/^playwright==//p' worker/requirements-browser.txt)"
+          latest="$(curl -fsS https://pypi.org/pypi/playwright/json | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["version"])')"
+          echo "pinned ${pinned}, newest ${latest}"
+          if [ "${pinned}" != "${latest}" ]; then
+            echo "::warning title=Browser out of date::playwright ${pinned} is pinned and ${latest} is out. The browser image's Chromium is older than the newest Playwright ships. Merge the Dependabot bump."
+            echo "Playwright ${pinned} pinned, ${latest} available: the browser image's Chromium is behind." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Playwright ${pinned} is the newest release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   build:
     # Gated on the smoke as well as the unit tests: an image whose end-to-end
     # path is broken must never reach the registry, signed or otherwise.
     needs: [test, smoke, image-smoke]
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-build-${{ github.sha }}
@@ -333,19 +449,34 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       # Signed in the same job as the push, so nothing can land between the
       # two: a separate sign job could be cancelled or fail on its own, leaving
       # a digest that pulls fine and fails verification.
+      # The pushed digest is scanned before it is signed. An image that fails
+      # stays unsigned, so verification refuses it.
+      - name: Scan the pushed image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+          format: table
       - uses: sigstore/cosign-installer@v3
       - name: Keyless sign the pushed digest
         run: cosign sign --yes "${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
 
   browser-build:
-    needs: [test, browser-test]
-    if: github.event_name == 'push'
+    needs: [test, browser-test, browser-image]
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-publish-browser-${{ github.sha }}
@@ -381,8 +512,43 @@ jobs:
             type=raw,value=browser,enable={{is_default_branch}}
             type=sha,prefix=browser-
             type=ref,event=tag,prefix=browser-
-      # amd64 only: Playwright's base image has no arm64 variant, and building
-      # Chromium under emulation to find that out takes half an hour.
+      # The tag the old image is kept under, made once from whatever :browser
+      # points at before the first slim build replaces it. Pull it to go back.
+      - name: Keep the previous browser image as browser-legacy-pw1.55
+        run: |
+          for repo in "${IMAGE_NAME}" ${DOCKERHUB_USER:+"${DOCKERHUB_IMAGE_WORKER}"}; do
+            if docker buildx imagetools inspect "${repo}:browser-legacy-pw1.55" >/dev/null 2>&1; then
+              echo "${repo}:browser-legacy-pw1.55 already exists"
+            else
+              docker buildx imagetools create -t "${repo}:browser-legacy-pw1.55" "${repo}:browser"
+            fi
+          done
+      - name: Refresh key
+        id: refresh
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+      # Built once locally first, to read the Chromium build out of it for the
+      # image label: no scanner recognises Playwright's browsers, so the label
+      # and the SBOM annotation are where a security team finds the version.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: worker/Dockerfile.browser
+          platforms: linux/amd64
+          load: true
+          tags: regulator-worker:browser-probe
+          build-args: REFRESH=${{ steps.refresh.outputs.week }}
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha,scope=browser
+          cache-to: type=gha,mode=max,scope=browser
+      - name: Browser versions
+        id: versions
+        run: |
+          v="$(docker run --rm --entrypoint python regulator-worker:browser-probe /usr/local/bin/browser_versions.py --json)"
+          echo "$v"
+          echo "json=$v" >> "$GITHUB_OUTPUT"
+          echo "chromium=$(echo "$v" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("chromium-headless-shell",""))')" >> "$GITHUB_OUTPUT"
+          echo "playwright=$(echo "$v" | python3 -c 'import json,sys; print(json.load(sys.stdin)["playwright"])')" >> "$GITHUB_OUTPUT"
+      # amd64 only, as before. Workers that need a browser run on x86 nodes.
       - uses: docker/build-push-action@v6
         id: push
         with:
@@ -391,16 +557,42 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          labels: |
+            ${{ steps.meta.outputs.labels }}
+            com.livehybrid.regulator.chromium=${{ steps.versions.outputs.chromium }}
+            com.livehybrid.regulator.playwright=${{ steps.versions.outputs.playwright }}
+          annotations: |
+            index:com.livehybrid.regulator.chromium=${{ steps.versions.outputs.chromium }}
+            index:com.livehybrid.regulator.playwright=${{ steps.versions.outputs.playwright }}
+          build-args: REFRESH=${{ steps.refresh.outputs.week }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=browser
+      - name: Scan the pushed image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+          format: table
       - uses: sigstore/cosign-installer@v3
       - name: Keyless sign the pushed digest
         run: cosign sign --yes "${IMAGE_NAME}@${{ steps.push.outputs.digest }}"
+      - name: Summary
+        run: |
+          {
+            echo "### Browser image"
+            echo "digest \`${{ steps.push.outputs.digest }}\`"
+            echo
+            echo "Playwright ${{ steps.versions.outputs.playwright }}, Chromium headless shell ${{ steps.versions.outputs.chromium }}"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   cp-build:
     needs: [test, server-test, ui, smoke, image-smoke]
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-publish-cp-${{ github.sha }}
@@ -448,8 +640,23 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      # The pushed digest is scanned before it is signed. An image that fails
+      # stays unsigned, so verification refuses it.
+      - name: Scan the pushed image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ghcr.io/livehybrid/regulator@${{ steps.push.outputs.digest }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore.yaml
+          format: table
       - uses: sigstore/cosign-installer@v3
       - name: Keyless sign the pushed digest
         run: cosign sign --yes "ghcr.io/livehybrid/regulator@${{ steps.push.outputs.digest }}"
