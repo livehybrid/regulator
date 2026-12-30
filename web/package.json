@@ -23,7 +23,7 @@
     "styled-components": "^5.3.11"
   },
   "devDependencies": {
-    "@babel/core": "^7.24.0",
+    "@babel/core": "^8.1.9",
     "@babel/eslint-parser": "^7.29.7",
     "@splunk/babel-preset": "^4.0.0",
     "@splunk/eslint-config": "^5.1.0",
