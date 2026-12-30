@@ -1,0 +1,135 @@
+name: browser-compare
+
+# The same browser run against a real Splunk from two browser images, to show a
+# new image measures what the old one did. Run by hand before replacing the
+# published :browser, and whenever the image's base or Playwright changes a lot.
+#
+# Also proves the scan gate: the old image must fail it.
+
+on:
+  workflow_dispatch:
+    inputs:
+      old_image:
+        description: The image to compare against
+        default: docker.io/livehybrid/regulator-worker:browser-legacy-pw1.55
+      duration_s:
+        description: Seconds per run
+        default: "240"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SPLUNK_PASSWORD: Regulator-compare-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the new image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: worker/Dockerfile.browser
+          load: true
+          tags: regulator-worker:browser-new
+          cache-from: type=gha,scope=browser
+
+      - name: Pull the old image
+        run: |
+          old="${{ inputs.old_image }}"
+          # Before the first slim publish the legacy tag does not exist yet; the
+          # current :browser is then the old image.
+          docker pull "$old" || { old="docker.io/livehybrid/regulator-worker:browser"; docker pull "$old"; }
+          docker tag "$old" regulator-worker:browser-old
+          docker image ls 'regulator-worker:*' --format '{{.Repository}}:{{.Tag}} {{.Size}}'
+
+      - name: The scan gate fails on the old image and passes on the new
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/v0.77.0/contrib/install.sh -o /tmp/install-trivy.sh
+          sh /tmp/install-trivy.sh -b /tmp/bin v0.77.0
+          gate() { /tmp/bin/trivy image -q --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 "$1"; }
+          if gate regulator-worker:browser-old > old-gate.txt; then
+            echo "the gate passed the old image, so it is not a gate"; exit 1
+          fi
+          echo "old image: gate failed, as it must"; grep -E "Total:" old-gate.txt || true
+          gate regulator-worker:browser-new
+          echo "new image: gate passed"
+
+      - name: Second opinion (Grype, reported only)
+        continue-on-error: true
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/anchore/grype/main/install.sh | sh -s -- -b /tmp/bin
+          for t in old new; do
+            echo "== $t"
+            /tmp/bin/grype -q "docker:regulator-worker:browser-$t" -o json > "grype-$t.json"
+            python3 - "grype-$t.json" <<'PY'
+          import json, sys, collections
+          d = json.load(open(sys.argv[1])); c = collections.Counter(); seen = set()
+          for m in d["matches"]:
+              v = m["vulnerability"]; a = m["artifact"]
+              k = (v["id"], a["name"], a["version"])
+              if k in seen: continue
+              seen.add(k)
+              c[(v["severity"], "fixable" if v.get("fix", {}).get("state") == "fixed" else "no fix")] += 1
+          for k, n in sorted(c.items()): print(k, n)
+          PY
+          done
+
+      - name: Splunk with the regulator_sut dashboards and a little data
+        run: |
+          docker run -d --name splunk -p 8000:8000 -p 8089:8089 \
+            -e SPLUNK_START_ARGS=--accept-license \
+            -e SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com \
+            -e SPLUNK_PASSWORD="$SPLUNK_PASSWORD" \
+            -v "$PWD/splunk-app/regulator_sut:/opt/splunk/etc/apps/regulator_sut:ro" \
+            splunk/splunk:latest
+          for i in $(seq 1 90); do
+            if curl -sk -u "admin:$SPLUNK_PASSWORD" https://127.0.0.1:8089/services/server/info >/dev/null 2>&1; then break; fi
+            sleep 5
+          done
+          curl -skf -u "admin:$SPLUNK_PASSWORD" https://127.0.0.1:8089/services/server/info?output_mode=json | python3 -c 'import json,sys; print("splunk", json.load(sys.stdin)["entry"][0]["content"]["version"])'
+          python3 - > access.log <<'PY'
+          import random, time
+          r = random.Random(1); now = time.time()
+          for i in range(5000):
+              t = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime(now - r.random() * 6 * 3600))
+              print(f'10.0.{r.randint(0,9)}.{r.randint(1,254)} - - [{t}] "GET /p/{r.randint(1,40)} HTTP/1.1" {r.choice([200]*20+[404,500,503])} {r.randint(200,9000)} "-" "ua"')
+          PY
+          docker cp access.log splunk:/tmp/access.log
+          docker exec -u splunk splunk /opt/splunk/bin/splunk add oneshot /tmp/access.log -index main -sourcetype access_combined -host web01 -auth "admin:$SPLUNK_PASSWORD"
+          sleep 20
+          curl -skf -u "admin:$SPLUNK_PASSWORD" https://127.0.0.1:8089/services/search/jobs/export \
+            -d search='| tstats count where index=main' -d output_mode=csv
+
+      - name: The same run from each image
+        run: |
+          for t in old new; do
+            mkdir -p "out-$t"; chmod 777 "out-$t"
+            docker run --rm --network host --shm-size 1g \
+              -e REG_STANDALONE=1 -e REG_SCENARIO=dashboard-triage \
+              -e REG_TARGET_URL=https://127.0.0.1:8089 -e REG_TARGET_WEB_URL=http://127.0.0.1:8000 \
+              -e REG_TARGET_USERNAME=admin -e REG_TARGET_PASSWORD="$SPLUNK_PASSWORD" \
+              -e REG_TARGET_VERIFY_TLS=0 -e REG_VUS=4 -e REG_DURATION_S="${{ inputs.duration_s }}" \
+              "regulator-worker:browser-$t" > "out-$t/agent.out" 2> "out-$t/agent.log" || echo "$t exited $?"
+            tail -1 "out-$t/agent.out" > "out-$t/summary.json"
+            tail -5 "out-$t/agent.log"
+          done
+          python3 tools/browser_compare.py out-old/summary.json out-new/summary.json | tee compare.md
+          cat compare.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-compare
+          path: |
+            out-*/
+            compare.md
+            old-gate.txt
+            grype-*.json
