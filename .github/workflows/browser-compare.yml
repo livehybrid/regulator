@@ -7,6 +7,12 @@ name: browser-compare
 # Also proves the scan gate: the old image must fail it.
 
 on:
+  # Automatically on any pull request that changes the browser image.
+  pull_request:
+    paths:
+      - worker/Dockerfile.browser
+      - worker/requirements-browser.txt
+      - .github/workflows/browser-compare.yml
   workflow_dispatch:
     inputs:
       old_image:
@@ -18,6 +24,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: browser-compare-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   compare:
@@ -43,7 +53,7 @@ jobs:
 
       - name: Pull the old image
         run: |
-          old="${{ inputs.old_image }}"
+          old="${{ inputs.old_image || 'docker.io/livehybrid/regulator-worker:browser-legacy-pw1.55' }}"
           # Before the first slim publish the legacy tag does not exist yet; the
           # current :browser is then the old image.
           docker pull "$old" || { old="docker.io/livehybrid/regulator-worker:browser"; docker pull "$old"; }
@@ -116,7 +126,7 @@ jobs:
               -e REG_STANDALONE=1 -e REG_SCENARIO=dashboard-triage \
               -e REG_TARGET_URL=https://127.0.0.1:8089 -e REG_TARGET_WEB_URL=http://127.0.0.1:8000 \
               -e REG_TARGET_USERNAME=admin -e REG_TARGET_PASSWORD="$SPLUNK_PASSWORD" \
-              -e REG_TARGET_VERIFY_TLS=0 -e REG_VUS=4 -e REG_DURATION_S="${{ inputs.duration_s }}" \
+              -e REG_TARGET_VERIFY_TLS=0 -e REG_VUS=4 -e REG_DURATION_S="${{ inputs.duration_s || '240' }}" \
               "regulator-worker:browser-$t" > "out-$t/agent.out" 2> "out-$t/agent.log" || echo "$t exited $?"
             tail -1 "out-$t/agent.out" > "out-$t/summary.json"
             tail -5 "out-$t/agent.log"
