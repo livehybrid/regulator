@@ -94,16 +94,22 @@ jobs:
 
       - name: Splunk with the regulator_sut dashboards and a little data
         run: |
-          docker run -d --name splunk -p 8000:8000 -p 8089:8089 \
+          # Copied in before the first start rather than bind-mounted: the
+          # image's setup takes ownership of everything under etc/, and a
+          # read-only mount there stops Splunk coming up at all.
+          docker create --name splunk -p 8000:8000 -p 8089:8089 \
             -e SPLUNK_START_ARGS=--accept-license \
             -e SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com \
             -e SPLUNK_PASSWORD="$SPLUNK_PASSWORD" \
-            -v "$PWD/splunk-app/regulator_sut:/opt/splunk/etc/apps/regulator_sut:ro" \
             splunk/splunk:latest
-          for i in $(seq 1 90); do
-            if curl -sk -u "admin:$SPLUNK_PASSWORD" https://127.0.0.1:8089/services/server/info >/dev/null 2>&1; then break; fi
+          docker cp splunk-app/regulator_sut splunk:/opt/splunk/etc/apps/regulator_sut
+          docker start splunk
+          up=""
+          for i in $(seq 1 120); do
+            if curl -skf -u "admin:$SPLUNK_PASSWORD" https://127.0.0.1:8089/services/server/info >/dev/null 2>&1; then up=1; break; fi
             sleep 5
           done
+          [ -n "$up" ] || { docker logs --tail 60 splunk; exit 1; }
           curl -skf -u "admin:$SPLUNK_PASSWORD" https://127.0.0.1:8089/services/server/info?output_mode=json | python3 -c 'import json,sys; print("splunk", json.load(sys.stdin)["entry"][0]["content"]["version"])'
           python3 - > access.log <<'PY'
           import random, time
