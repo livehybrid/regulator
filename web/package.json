@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.24.0",
-    "@babel/eslint-parser": "^7.29.7",
+    "@babel/eslint-parser": "^8.1.8",
     "@splunk/babel-preset": "^4.0.0",
     "@splunk/eslint-config": "^5.1.0",
     "@splunk/webpack-configs": "^7.0.3",
