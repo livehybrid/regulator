@@ -36,14 +36,14 @@ jobs:
     env:
       SPLUNK_PASSWORD: Regulator-compare-1
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Build the new image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: worker/Dockerfile.browser
@@ -142,7 +142,7 @@ jobs:
           python3 tools/browser_compare.py out-old/summary.json out-new/summary.json | tee compare.md
           cat compare.md >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: browser-compare
